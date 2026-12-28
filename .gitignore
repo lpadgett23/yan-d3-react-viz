@@ -34,3 +34,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+
+node_modules/
+dist/
+_site/
+.vite/
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

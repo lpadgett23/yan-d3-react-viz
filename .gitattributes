@@ -1,0 +1,2 @@
+# normalize checked-out text to Unix LF on both machines, while Git detects binary files
+* text=auto eol=lf
