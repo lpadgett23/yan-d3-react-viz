@@ -1,0 +1,140 @@
+name: Deploy D3 Projects
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# All deployments use the same queue; do not interrupt an active deployment.
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: ".nvmrc"
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Validate publish.txt and build projects
+        shell: bash
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+          [[ -f publish.txt ]] || fail 'Missing publish.txt in repository root.'
+
+          # Accept blank lines, whitespace, full-line comments, and CRLF.
+          declare -a projects=()
+          declare -A seen=()
+          while IFS= read -r name || [[ -n "$name" ]]; do
+            name="${name%$'\r'}"
+            name="${name#"${name%%[![:space:]]*}"}"
+            name="${name%"${name##*[![:space:]]}"}"
+            [[ -z "$name" || "$name" == \#* ]] && continue
+
+            [[ "$name" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || \
+              fail "Invalid project name: $name (use lowercase letters, digits and hyphens)."
+            [[ -z "${seen[$name]+yes}" ]] || fail "Duplicate project: $name"
+            seen[$name]=1
+
+            project="projects/$name"
+            [[ -d "$project" ]] || fail "Missing project directory: $project"
+            [[ -f "$project/package.json" ]] || fail "Missing $project/package.json"
+            [[ -f "$project/package-lock.json" ]] || fail "Missing $project/package-lock.json"
+            projects+=("$name")
+          done < publish.txt
+
+          (( ${#projects[@]} > 0 )) || fail 'publish.txt has no projects; refusing to replace the site with an empty deployment.'
+
+          # This directory is created fresh by the runner, not committed.
+          mkdir -p _site
+
+          # Build every listed project, including previously submitted work.
+          for name in "${projects[@]}"; do
+            project="projects/$name"
+            base="${PAGES_BASE_PATH%/}/$name/"
+            printf '\nBuilding %s at %s\n' "$name" "$base"
+            (
+              cd "$project"
+              npm ci
+              npm run build -- --base="$base"
+            )
+            [[ -f "$project/dist/index.html" ]] || fail "Missing $project/dist/index.html"
+            mkdir -p "_site/$name"
+            cp -a "$project/dist/." "_site/$name/"
+          done
+
+          # Generate a simple course homepage in the manifest's order.
+          {
+            cat <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Data Visualization Course</title>
+            <style>
+              body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem; line-height: 1.6; }
+              a { color: #245abd; }
+              li { margin: .5rem 0; }
+            </style>
+          </head>
+          <body>
+            <main>
+              <h1>Data Visualization Course</h1>
+              <ul>
+          HTML
+            for name in "${projects[@]}"; do
+              printf '      <li><a href="./%s/">%s</a></li>\n' "$name" "$name"
+            done
+            cat <<'HTML'
+              </ul>
+            </main>
+          </body>
+          </html>
+          HTML
+          } > _site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
